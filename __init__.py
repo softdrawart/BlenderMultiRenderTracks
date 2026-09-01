@@ -7,8 +7,18 @@ bl_info = {
     "description": "Render sequences of animation with bulk reordering and undo support",
     "category": "Animation",
 }
+if "bpy" in locals():
+    import importlib
+    if "NLA_render_animation_tracks" in locals():
+        importlib.reload(NLA_render_animation_tracks)
+else:
+    from . import NLA_render_animation_tracks
 
-from .NLA_render_animation_tracks import register, unregister
+import bpy
 
-__all__ = ("bl_info", "register", "unregister")
+def register():
+    NLA_render_animation_tracks.register()
+
+def unregister():
+    NLA_render_animation_tracks.unregister()
 
