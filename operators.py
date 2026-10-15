@@ -1,202 +1,72 @@
-bl_info = {
-    "name": "Render Sequences",
-    "author": "Mikhail Lebedev",
-    "version": (1, 4, 5),
-    "blender": (4, 0, 0),
-    "location": "3d Viewport > Animation Panel",
-    "description": "Render sequences of animation with bulk reordering and undo support",
-    "category": "Animation",
-}
-    
 import bpy
-import json
 import os
-
-CHARACTER_NAME = "character"
-
-# --- GLOBAL CACHE FOR ENUMS (PREVENTS MEMORY CORRUPTION/UTF-8 ERRORS) ---
-enum_cache = {}
-
-def get_rig_items(self, context):
-    enum_cache['rigs'] = [(o.name, o.name, '') for o in bpy.data.objects if o.type == 'ARMATURE']
-    if not enum_cache['rigs']: enum_cache['rigs'] = [("NONE", "None", "")]
-    return enum_cache['rigs']
-
-def get_scene_items(self, context):
-    enum_cache['scenes'] = [(sc.name, sc.name, '') for sc in bpy.data.scenes]
-    if not enum_cache['scenes']: enum_cache['scenes'] = [("NONE", "None", "")]
-    return enum_cache['scenes']
-
-def get_view_items(self, context):
-    sc = bpy.data.scenes.get(self.scene_name)
-    if sc:
-        enum_cache[f'views_{self.scene_name}'] = [(l.name, l.name, '') for l in sc.view_layers]
-        return enum_cache[f'views_{self.scene_name}']
-    enum_cache['views_none'] = [("NONE", "None", "")]
-    return enum_cache['views_none']
-
-def get_cam_items(self, context):
-    enum_cache['cams'] = [("NONE", "None", "")] + [(o.name, o.name, '') for o in bpy.data.objects if o.type == 'CAMERA']
-    return enum_cache['cams']
-
-def get_track_items(self, context):
-    arm = bpy.data.objects.get(self.rig_name)
-    if arm and arm.animation_data and arm.animation_data.nla_tracks:
-        enum_cache[f'tracks_{self.rig_name}'] = [(t.name, t.name, '') for t in arm.animation_data.nla_tracks]
-        return enum_cache[f'tracks_{self.rig_name}']
-    enum_cache['tracks_none'] = [("NONE", "None", "")]
-    return enum_cache['tracks_none']
-
-
-# --- HELPERS ---
-
-def copy_render_props(source, target):
-    """Safely copies properties, ignoring strict Enum validation errors."""
-    for prop in source.bl_rna.properties:
-        if prop.is_readonly or prop.identifier == 'rna_type':
-            continue
-        try:
-            setattr(target, prop.identifier, getattr(source, prop.identifier))
-        except TypeError:
-            pass # Ignore if enum is uninitialized ("")
-
-def get_collection_path(layer_collection, path=""):
-    path = f"{path}/{layer_collection.collection.name}" if path else layer_collection.collection.name 
-    paths = {path: layer_collection.exclude} 
-    for child in layer_collection.children:
-        paths.update(get_collection_path(child, path))
-    return paths
-
-def set_collection_visibility(visibility_dict):
-    def restore_visibility(layer_collection, path=""):
-        path = f"{path}/{layer_collection.collection.name}" if path else layer_collection.collection.name
-        if path in visibility_dict:
-            layer_collection.exclude = visibility_dict[path]
-        for child in layer_collection.children:
-            restore_visibility(child, path)
-
-    restore_visibility(bpy.context.view_layer.layer_collection)
-
-def get_rendered_status(render_list):
-    finished = []
-    valid_exts = {'.png', '.jpg', '.jpeg', '.exr', '.bmp', '.tif', '.tiff', '.tga'}
-    
-    for i, prop in enumerate(render_list):
-        expected = prop.frame_end - prop.frame_start + 1
-        if expected <= 0: continue
-            
-        abs_path = bpy.path.abspath(prop.output_path)
-        if not os.path.exists(abs_path): continue
-            
-        count = 0
-        try:
-            for f in os.listdir(abs_path):
-                if os.path.isfile(os.path.join(abs_path, f)):
-                    ext = os.path.splitext(f)[1].lower()
-                    if ext in valid_exts:
-                        count += 1
-        except Exception:
-            pass
-            
-        if count >= expected:
-            finished.append(i)
-            
-    return finished
-
-# --- PROPERTY UPDATES ---
-
-def update_time(self, context):
-    update_output_folder(self, context) 
-    if self.track_name == "NONE": return
-    arm_data = bpy.data.objects.get(self.rig_name)
-    track_index = arm_data.animation_data.nla_tracks.find(self.track_name) if arm_data and arm_data.animation_data and arm_data.animation_data.nla_tracks else None
-    if track_index is not None and track_index != -1:
-        self.frame_start = int(bpy.data.objects[self.rig_name].animation_data.nla_tracks[self.track_name].strips[0].frame_start_ui)
-        self.frame_end = int(bpy.data.objects[self.rig_name].animation_data.nla_tracks[self.track_name].strips[0].frame_end_ui) - 1 
-
-def update_output_folder(self, context):
-    output = "//..\\render\\"
-    
-    def split_parts(name):
-        return name.split('_') if name else []
-    
-    match self.character_name:
-        case '': pass
-        case 'scene': output += f"{self.scene_name}\\"
-        case 'view_layer': output += f"{self.view_name}\\"
-        case _: output += f"{self.character_name}\\"
-            
-    track_parts = []
-    if self.track_name and self.track_name != "NONE":
-        track_parts = split_parts(self.track_name)
-        cleaned_name = '_'.join([part for part in track_parts if part.lower() not in ['up', 'down']])
-        output += f"{cleaned_name}\\"
-        
-    combined_names = "".join([
-        self.cam_name if self.cam_name and self.cam_name != "NONE" else "",
-        self.scene_name if self.scene_name and self.scene_name != "NONE" else "",
-        self.view_name if self.view_name and self.view_name != "NONE" else "",
-        self.track_name if self.track_name and self.track_name != "NONE" else ""
-    ]).lower()
-    
-    if "up" in combined_names: output += "up\\"
-    elif "down" in combined_names: output += "down\\"
-        
-    self.output_path = output
-
-def update_enable_all(self, context):
-    props = bpy.data.workspaces[0].render_panel_props
-    if props and len(props) > 0:
-        for prop in props:
-            if prop.enabled != self.render_enable_all:
-                prop.enabled = self.render_enable_all
-
-def update_folded_all(self, context):
-    props = bpy.data.workspaces[0].render_panel_props
-    if props and len(props) > 0:
-        for prop in props:
-            if prop.enabled:
-                if prop.folded != self.render_folded_all:
-                    prop.folded = self.render_folded_all
-
-def form_render_text(self, property):
-    output = ""
-    match property.character_name:
-        case '': pass
-        case 'scene': output += f"{property.scene_name}\\"
-        case 'view_layer': output += f"{property.view_name}\\"
-        case _: output += f"{property.character_name}"
-            
-    if property.track_name and property.track_name != "NONE":
-        track_separated = property.track_name.split('_')
-        cleaned_name = '_'.join([part for part in track_separated if part not in ['up', 'down']])
-        output += f"|{cleaned_name}"
-        
-    name_parts = property.output_path.split('\\') if property.output_path else []
-    if 'up' in name_parts: output += "|up"
-    elif 'down' in name_parts: output += "|down"
-        
-    return output
-
-# --- DATA STRUCTURE ---
-
-class RENDER_Props(bpy.types.PropertyGroup):
-    folded: bpy.props.BoolProperty(name="", default=True)
-    enabled: bpy.props.BoolProperty(name="", description="Enable Render Layer", default=True)
-    rig_name: bpy.props.EnumProperty(items=get_rig_items, description="Armatures", update=update_output_folder)
-    character_name: bpy.props.StringProperty(description="Name of the Character", default=CHARACTER_NAME, update=update_output_folder)
-    scene_name: bpy.props.EnumProperty(items=get_scene_items, description="Scenes", update=update_output_folder)
-    view_name: bpy.props.EnumProperty(items=get_view_items, description="View Layers", update=update_output_folder)
-    cam_name: bpy.props.EnumProperty(items=get_cam_items, description="Cameras", update=update_output_folder)
-    track_name: bpy.props.EnumProperty(items=get_track_items, description="Actions", update=update_time)
-    frame_start: bpy.props.IntProperty(default=0, description="start:")
-    frame_end: bpy.props.IntProperty(default=0, description="end:")
-    output_path: bpy.props.StringProperty(description="Path to Directory", default="//..\\render\\", maxlen=1024, subtype='DIR_PATH')
-    collection_visibility: bpy.props.StringProperty(description="Stored Collections Exclude parametr")
-
+from .properties import *
+from .utils import *
+import subprocess
+import json
 
 # --- OPERATORS ---
 
+class RENDER_OT_AddStructuredTracks(bpy.types.Operator):
+    bl_idname = "render.add_structured_tracks"
+    bl_label = "Add Structured Sequences"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        workspace = bpy.data.workspaces[0]
+        path = workspace.simple_render_root_path
+        root_path = bpy.path.abspath(path)
+        
+        if not root_path or root_path == "//":
+            self.report({'ERROR'}, "Please set a valid root render path in the panel.")
+            return {'CANCELLED'}
+
+        props = workspace.render_panel_props
+        tracks_added = 0
+
+        for scene in bpy.data.scenes:
+            scene_name_lower = scene.name.lower()
+            
+            if "down" in scene_name_lower: target_dir = "down"
+            elif "up" in scene_name_lower: target_dir = "up"
+            else: continue
+                
+            if "head" in scene_name_lower: body_part = "Head"
+            elif "body" in scene_name_lower: body_part = "Body"
+            else: continue
+                
+            target_armature = next((obj for obj in scene.objects if obj.type == 'ARMATURE' and "metarig" not in obj.name.lower() and ("_rig" in obj.name.lower() or "rig_" in obj.name.lower())), None)
+            
+            if not target_armature or not target_armature.animation_data or not target_armature.animation_data.nla_tracks:
+                continue
+
+            for track in target_armature.animation_data.nla_tracks:
+                track_name_lower = track.name.lower()
+                
+                if (target_dir == "down" and "up" in track_name_lower) or (target_dir == "up" and "down" in track_name_lower):
+                    continue
+                    
+                clean_name = clean_track_name(track.name)
+                track_folder = os.path.join(root_path, body_part, clean_name, target_dir, "")
+
+                prop = props.add()
+                prop.enabled = True
+                prop.rig_name = target_armature.name
+                prop.scene_name = scene.name
+                prop.view_name = scene.view_layers[0].name if scene.view_layers else ""
+                prop.cam_name = scene.camera.name if scene.camera else "NONE"
+                prop.track_name = track.name
+                prop.output_path = track_folder
+                
+                if len(track.strips) > 0:
+                    prop.frame_start = int(track.strips[0].frame_start_ui)
+                    prop.frame_end = int(track.strips[0].frame_end_ui) - 1
+                    
+                tracks_added += 1
+
+        self.report({'INFO'}, f"Added {tracks_added} structured tracks to the list.")
+        return {'FINISHED'}
+    
 class CLEAR_OT_collection_visibility(bpy.types.Operator):
     bl_idname = "view3d.clear_collection_visibility"
     bl_label = "Clear Collection Visibility"
@@ -282,122 +152,6 @@ class RENDER_OT_CopyProperty(bpy.types.Operator):
                     pass # Ignore enum validation errors
         return {'FINISHED'}
 
-class RENDER_PT_Panel(bpy.types.Panel):
-    bl_idname = 'RENDER_PT_Panel'
-    bl_label = 'Render Sequences'
-    bl_space_type = 'VIEW_3D'
-    bl_region_type = 'UI'
-    bl_category = 'render'
-    bl_options = {'DEFAULT_CLOSED'}
-
-    def draw(self, context):
-        layout = self.layout
-        workspace = bpy.data.workspaces[0]
-        properties = workspace.render_panel_props
-        
-        header = layout.row()
-        header.prop(workspace, 'render_character_name')
-        header.operator("render.add_all_tracks", text="Add all tracks")
-        
-        header = layout.row()
-        header.prop(workspace, 'render_fps')
-        
-        if len(properties) > 0:
-            header = layout.row()
-            header.prop(workspace, 'render_enable_all')
-            
-            bulk_move_col = header.row(align=True)
-            op_bulk_up = bulk_move_col.operator("render.move_selected_tracks", icon='TRIA_UP', text="")
-            op_bulk_up.direction = 'UP'
-            op_bulk_down = bulk_move_col.operator("render.move_selected_tracks", icon='TRIA_DOWN', text="")
-            op_bulk_down.direction = 'DOWN'
-
-            header.operator("render.update_track_time", text="Update Time")
-            header.operator("render.duplicate_tracks", text="Duplicate")
-            header.alert = True
-            header.operator("render.delete_tracks", text="-Remove selected-")
-            header.alert = False
-            header.prop(workspace, "render_folded_all", icon='DISCLOSURE_TRI_DOWN' if workspace.render_folded_all else 'DISCLOSURE_TRI_RIGHT')
-
-        finished_list = []
-        if workspace.render_finished_ids:
-            try: finished_list = json.loads(workspace.render_finished_ids)
-            except: pass
-
-        for i, prop in enumerate(properties):
-            render_box = layout.box()
-            header = render_box.row()
-            header.prop(prop, "enabled")
-
-            move_col = header.row(align=True)
-            
-            up_btn = move_col.row(align=True)
-            up_btn.enabled = (i > 0)
-            op_up = up_btn.operator("render.move_render", icon='TRIA_UP', text="")
-            op_up.index = i
-            op_up.direction = 'UP'
-            
-            down_btn = move_col.row(align=True)
-            down_btn.enabled = (i < len(properties) - 1)
-            op_down = down_btn.operator("render.move_render", icon='TRIA_DOWN', text="")
-            op_down.index = i
-            op_down.direction = 'DOWN'
-
-            render_text = form_render_text(self, prop)
-            status_suffix = ""
-            
-            if workspace.render_current_idx == i: status_suffix = " (rendering)"
-            elif i in finished_list: status_suffix = " (rendered)"
-                
-            header.label(text=f'Render {i + 1}{status_suffix}|{render_text}')
-            header.prop(prop, "folded", icon='DISCLOSURE_TRI_DOWN' if prop.folded else 'DISCLOSURE_TRI_RIGHT')
-
-            if prop.folded:
-                col = render_box.column()
-                col.prop(prop, "character_name")
-                col.label(text="Snapshot parameters:")
-                row = col.row()
-                row.operator("view3d.store_collection_visibility", text="Store Status").index=i
-                row.operator("view3d.restore_collection_visibility", text="Apply to View").index=i
-                if prop.collection_visibility and prop.collection_visibility != '':
-                    row.alert = True
-                    row.operator("view3d.clear_collection_visibility", text="Clear Collections").index=i
-                    row.alert = False
-
-                for p_name in ["scene_name", "view_name", "rig_name", "track_name", "cam_name"]:
-                    r = col.row(align=True)
-                    r.prop(prop, p_name)
-                    op = r.operator("render.copy_property", text="", icon='COPYDOWN')
-                    op.source_index = i
-                    op.property_name = p_name
-
-                row_frames = col.row(align=True)
-                row_frames.prop(prop, "frame_start")
-                op_start = row_frames.operator("render.copy_property", text="", icon='COPYDOWN')
-                op_start.source_index = i
-                op_start.property_name = "frame_start"
-                
-                row_frames.prop(prop, "frame_end")
-                op_end = row_frames.operator("render.copy_property", text="", icon='COPYDOWN')
-                op_end.source_index = i
-                op_end.property_name = "frame_end"
-
-                r_out = col.row(align=True)
-                r_out.prop(prop, "output_path")
-                op_out = r_out.operator("render.copy_property", text="", icon='COPYDOWN')
-                op_out.source_index = i
-                op_out.property_name = "output_path"
-
-                col.alert = True
-                row = col.row()
-                row.operator("render.delete_render", text="-Remove-").index=i
-                row.alert = False
-                row.operator("render.duplicate_render", text="duplicate").index=i 
-                
-        footer = layout.row()
-        footer.operator('render.add_render', text="Add")
-        footer.operator("render.check_status", text="Check Status", icon='FILE_REFRESH')
-        footer.operator("render.render_seq_operator", text="Render", icon='RENDER_ANIMATION')
 
 class RENDER_OT_MoveRender(bpy.types.Operator):
     bl_idname = "render.move_render"
@@ -545,6 +299,16 @@ class RENDER_OT_CheckRenderStatus(bpy.types.Operator):
 class RENDER_SEQ_OT(bpy.types.Operator):
     bl_idname = "render.render_seq_operator"
     bl_label = "Render Sequence Operator"
+
+    render_type: bpy.props.EnumProperty(
+        name="Render Type",
+        description="Choose the type of rendering to perform",
+        items=[
+            ('ANIMATION', "Animation", "Render using the standard animation render"),
+            ('OPENGL', "OpenGL", "Render using OpenGL rendering")
+        ],
+        default='ANIMATION'
+    )
     
     index = 0
     render_list = []
@@ -585,11 +349,12 @@ class RENDER_SEQ_OT(bpy.types.Operator):
         scene.render.fps = fps
         scene.render.use_file_extension = True
         scene.render.image_settings.color_mode = 'RGBA'
+        scene.render.image_settings.file_format = 'PNG' # Enforcing PNG formatting for the GIF generator
         scene.render.filepath = output_path
         
-        if scene.node_tree and scene.node_tree.nodes and len(scene.node_tree.nodes) > 0:
+        """ if scene.node_tree and scene.node_tree.nodes and len(scene.node_tree.nodes) > 0:
             for node in [node for node in scene.node_tree.nodes if node.type == 'OUTPUT_FILE']:
-                node.base_path = output_path
+                node.base_path = output_path """
         
         bpy.context.scene.render.filepath = output_path
         return True 
@@ -669,15 +434,170 @@ class RENDER_SEQ_OT(bpy.types.Operator):
                     if not success:
                         bpy.data.workspaces[0].render_current_idx = -1
                         return {'FINISHED'}
-                    bpy.ops.render.render('INVOKE_DEFAULT', animation=True, write_still=True)
+
+                    if self.render_type == 'ANIMATION':
+                        # Standard render uses INVOKE_DEFAULT and background threads, relying on app.handlers
+                        bpy.ops.render.render('INVOKE_DEFAULT', animation=True, write_still=True)
+                        
+                    elif self.render_type == 'OPENGL':
+                        # 1. Manually set rendering status
+                        self.pre(context.scene)
+                        
+                        # 2. Render synchronously (EXEC_DEFAULT is implied when the string is omitted)
+                        bpy.ops.render.opengl(animation=True, write_still=True)
+
+                        # 3. Use bundled FFmpeg to convert the sequence into a GIF
+                        ffmpeg_path = get_ffmpeg_path()
+                        if ffmpeg_path:
+                            out_dir = bpy.path.abspath(render_data.output_path)
+                            input_pattern = os.path.join(out_dir, "%04d.png")
+                            gif_path = os.path.join(out_dir, f"{render_data.track_name}.gif")
+
+                            cmd = [
+                                ffmpeg_path,
+                                '-y', # Overwrite existing
+                                '-framerate', str(self.props.render_fps),
+                                '-start_number', str(render_data.frame_start),
+                                '-i', input_pattern,
+                                # Generate high quality palette and render gif
+                                '-vf', 'split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse',
+                                '-loop', '0',
+                                gif_path
+                            ]
+                            try:
+                                subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                            except Exception as e:
+                                print(f"FFmpeg conversion failed: {e}")
+                        
+                        # 4. Manually call complete to step to the next sequence index
+                        self.complete(context.scene)
+                        
                 else:
                     self.index += 1
                     bpy.data.workspaces[0].render_current_idx = self.index
         return {'PASS_THROUGH'}
 
+# --- OPERATORS ---
+
+class RENDER_OT_StructuredNLARender(bpy.types.Operator):
+    bl_idname = "render.structured_nla_render"
+    bl_label = "Render Structured NLA Tracks"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    def execute(self, context):
+        path = bpy.data.workspaces[0].simple_render_root_path
+        root_path = bpy.path.abspath(path)
+        if not root_path or root_path == "//":
+            self.report({'ERROR'}, "Please set a valid root render path first.")
+            return {'CANCELLED'}
+
+        workspace = bpy.data.workspaces[0]
+        props = workspace.render_panel_props
+        props.clear() # Clear any old render jobs
+
+        tracks_queued = 0
+
+        # Loop through all scenes in the file
+        for scene in bpy.data.scenes:
+            scene_name_lower = scene.name.lower()
+            
+            # Check 1: Target Direction
+            if "down" in scene_name_lower:
+                target_dir = "down"
+            elif "up" in scene_name_lower:
+                target_dir = "up"
+            else:
+                continue # Skip scene if neither direction is found
+                
+            # Check 2: Body Part
+            if "head" in scene_name_lower:
+                body_part = "Head"
+            elif "body" in scene_name_lower:
+                body_part = "Body"
+            else:
+                continue # Skip scene if no body part is found
+                
+            target_armature = None
+            armatures = [obj for obj in scene.objects if obj.type == 'ARMATURE']
+            for armature in armatures:
+                armature_name = armature.name.lower()
+                
+                if "metarig" in armature_name:
+                    continue
+                    
+                if "_rig" in armature_name or "rig_" in armature_name:
+                    target_armature = armature
+                    break
+            
+            if not target_armature:
+                self.report({'WARNING'}, f"No valid armature with 'rig' affix found in scene '{scene.name}'")
+                print(f"Error: No valid armature with 'rig' affix found in scene '{scene.name}'")
+                continue
+                
+            if not target_armature.animation_data or not target_armature.animation_data.nla_tracks:
+                continue
+            else:
+                print(f"Found {len(target_armature.animation_data.nla_tracks)} NLA tracks in armature '{target_armature.name}' of scene '{scene.name}'")
+
+            # Loop through NLA Tracks
+            for track in target_armature.animation_data.nla_tracks:
+                track_name_lower = track.name.lower()
+                
+                # Track Filter
+                if target_dir == "down" and "up" in track_name_lower:
+                    continue
+                if target_dir == "up" and "down" in track_name_lower:
+                    continue
+                    
+                # Clean track name
+                clean_name = clean_track_name(track.name)
+                
+                # Path Construction: (Root) -> (Body Part) -> (Clean Track Name) -> (Target Direction)
+                track_folder = os.path.join(root_path, body_part, clean_name, target_dir)
+                
+                # If the folder exists, skip it (do not overwrite)
+                if os.path.exists(track_folder):
+                    print(f"Skipping track '{track.name}' in scene '{scene.name}' because folder '{track_folder}' already exists.")
+                    continue
+                    
+                # Create the trailing slash so Blender knows it's a directory
+                output_path = os.path.join(track_folder, "")
+
+                # Queue it up
+                prop = props.add()
+                prop.enabled = True
+                prop.rig_name = target_armature.name
+                prop.scene_name = scene.name
+                
+                # Default to first view layer of the scene
+                prop.view_name = scene.view_layers[0].name if scene.view_layers else ""
+                
+                cam = scene.camera
+                prop.cam_name = cam.name if cam else "NONE"
+                    
+                prop.track_name = track.name
+                prop.output_path = output_path
+                
+                # Fetch frame range from the track
+                if len(track.strips) > 0:
+                    prop.frame_start = int(track.strips[0].frame_start_ui)
+                    prop.frame_end = int(track.strips[0].frame_end_ui) - 1
+                    
+                tracks_queued += 1
+
+        if tracks_queued == 0:
+            self.report({'INFO'}, "All valid track folders already exist or no tracks found. Nothing to render.")
+            return {'CANCELLED'}
+
+        # Invoke the existing render loop
+        bpy.ops.render.render_seq_operator('INVOKE_DEFAULT', render_type='ANIMATION')
+        self.report({'INFO'}, f"Queued {tracks_queued} tracks for rendering.")
+        return {'FINISHED'}
+
+
 classes = (
-    RENDER_Props,
-    RENDER_PT_Panel,
+    RENDER_SEQ_OT,
+    RENDER_OT_StructuredNLARender,
     RENDER_OT_CopyProperty,
     RENDER_OT_AddRender,
     RENDER_OT_DeleteRender,
@@ -685,7 +605,6 @@ classes = (
     RENDER_OT_UpdateTrackTime,
     RENDER_OT_DeleteTracks,
     RENDER_OT_AddAllTracks,
-    RENDER_SEQ_OT,
     RENDER_OT_CheckRenderStatus,
     STORE_OT_collection_visibility,
     RESTORE_OT_collection_visibility,
@@ -693,32 +612,14 @@ classes = (
     RENDER_OT_DuplicateTracks,
     RENDER_OT_MoveRender,
     RENDER_OT_MoveSelectedTracks,
+    RENDER_OT_AddStructuredTracks,
 )
 
-props = [
-    "render_panel_props",
-    "render_enable_all",
-    "render_character_name",
-    "render_folded_all",
-    "render_fps",
-    "render_current_idx",
-    "render_finished_ids"
-]
-        
 def register():
     for my_class in classes: bpy.utils.register_class(my_class)
-    bpy.types.WorkSpace.render_panel_props = bpy.props.CollectionProperty(type = RENDER_Props)
-    bpy.types.WorkSpace.render_enable_all = bpy.props.BoolProperty(name="", default=False, update=update_enable_all)
-    bpy.types.WorkSpace.render_character_name = bpy.props.StringProperty(name="character name", default=CHARACTER_NAME)
-    bpy.types.WorkSpace.render_folded_all = bpy.props.BoolProperty(name="", default=True, update=update_folded_all)
-    bpy.types.WorkSpace.render_fps = bpy.props.IntProperty(name="fps:", default=12)
-    bpy.types.WorkSpace.render_current_idx = bpy.props.IntProperty(name="", default=-1)
-    bpy.types.WorkSpace.render_finished_ids = bpy.props.StringProperty(name="", default="[]")
-    
+
 def unregister():
     for my_class in classes: bpy.utils.unregister_class(my_class)
-    for prop in props:
-        if hasattr(bpy.types.WorkSpace, prop): delattr(bpy.types.WorkSpace, prop)
             
 if __name__ == '__main__':
     register()
