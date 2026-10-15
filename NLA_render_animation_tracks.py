@@ -1,16 +1,17 @@
 bl_info = {
     "name": "Render Sequences",
     "author": "Mikhail Lebedev",
-    "version": (1, 4, 5),
+    "version": (1, 4, 7),
     "blender": (4, 0, 0),
     "location": "3d Viewport > Animation Panel",
-    "description": "Render sequences of animation with bulk reordering and undo support",
+    "description": "Render sequences of animation with bulk reordering, undo support, and GIF conversion",
     "category": "Animation",
 }
     
 import bpy
 import json
 import os
+import subprocess
 
 CHARACTER_NAME = "character"
 
@@ -49,6 +50,15 @@ def get_track_items(self, context):
 
 
 # --- HELPERS ---
+
+def get_ffmpeg_path():
+    """Finds the ffmpeg executable bundled within the Blender installation."""
+    blender_dir = os.path.dirname(bpy.app.binary_path)
+    for root, dirs, files in os.walk(blender_dir):
+        for file in files:
+            if file.lower() in ('ffmpeg.exe', 'ffmpeg'):
+                return os.path.join(root, file)
+    return None
 
 def copy_render_props(source, target):
     """Safely copies properties, ignoring strict Enum validation errors."""
@@ -183,6 +193,7 @@ def form_render_text(self, property):
 class RENDER_Props(bpy.types.PropertyGroup):
     folded: bpy.props.BoolProperty(name="", default=True)
     enabled: bpy.props.BoolProperty(name="", description="Enable Render Layer", default=True)
+    color: bpy.props.FloatVectorProperty(name="", subtype='COLOR', default=(0.5, 0.5, 0.5), min=0.0, max=1.0, description="Color tag for render prop")
     rig_name: bpy.props.EnumProperty(items=get_rig_items, description="Armatures", update=update_output_folder)
     character_name: bpy.props.StringProperty(description="Name of the Character", default=CHARACTER_NAME, update=update_output_folder)
     scene_name: bpy.props.EnumProperty(items=get_scene_items, description="Scenes", update=update_output_folder)
@@ -296,7 +307,9 @@ class RENDER_PT_Panel(bpy.types.Panel):
         properties = workspace.render_panel_props
         
         header = layout.row()
+        
         header.prop(workspace, 'render_character_name')
+        header.prop(workspace, "color", text="")
         header.operator("render.add_all_tracks", text="Add all tracks")
         
         header = layout.row()
@@ -329,6 +342,10 @@ class RENDER_PT_Panel(bpy.types.Panel):
             header = render_box.row()
             header.prop(prop, "enabled")
 
+            color_row = header.row(align=True)
+            color_row.scale_x = 0.20
+            color_row.prop(prop, "color", text="")
+
             move_col = header.row(align=True)
             
             up_btn = move_col.row(align=True)
@@ -354,8 +371,20 @@ class RENDER_PT_Panel(bpy.types.Panel):
 
             if prop.folded:
                 col = render_box.column()
-                col.prop(prop, "character_name")
-                col.label(text="Snapshot parameters:")
+                r = col.row(align=True)
+                r.prop(prop, "character_name")
+                op = r.operator("render.copy_property", text="", icon='COPYDOWN')
+                op.source_index = i
+                op.property_name = "character_name"
+
+                r_color = col.row()
+                r_color.label(text="Color Tag:")
+                r_color.prop(prop, "color")
+                op_color = r_color.operator("render.copy_property", text="", icon='COPYDOWN')
+                op_color.source_index = i
+                op_color.property_name = "color"
+                
+                col.label(text="Scene Snapshot parameters:")
                 row = col.row()
                 row.operator("view3d.store_collection_visibility", text="Store Status").index=i
                 row.operator("view3d.restore_collection_visibility", text="Apply to View").index=i
@@ -397,7 +426,8 @@ class RENDER_PT_Panel(bpy.types.Panel):
         footer = layout.row()
         footer.operator('render.add_render', text="Add")
         footer.operator("render.check_status", text="Check Status", icon='FILE_REFRESH')
-        footer.operator("render.render_seq_operator", text="Render", icon='RENDER_ANIMATION')
+        op = footer.operator(RENDER_SEQ_OT.bl_idname, text="Render", icon='RENDER_ANIMATION')
+        op.render_type = 'ANIMATION' #this should set the default render type to Animation when accessed from the panel
 
 class RENDER_OT_MoveRender(bpy.types.Operator):
     bl_idname = "render.move_render"
@@ -545,6 +575,16 @@ class RENDER_OT_CheckRenderStatus(bpy.types.Operator):
 class RENDER_SEQ_OT(bpy.types.Operator):
     bl_idname = "render.render_seq_operator"
     bl_label = "Render Sequence Operator"
+
+    render_type: bpy.props.EnumProperty(
+        name="Render Type",
+        description="Choose the type of rendering to perform",
+        items=[
+            ('ANIMATION', "Animation", "Render using the standard animation render"),
+            ('OPENGL', "OpenGL", "Render using OpenGL rendering")
+        ],
+        default='ANIMATION'
+    )
     
     index = 0
     render_list = []
@@ -585,6 +625,7 @@ class RENDER_SEQ_OT(bpy.types.Operator):
         scene.render.fps = fps
         scene.render.use_file_extension = True
         scene.render.image_settings.color_mode = 'RGBA'
+        scene.render.image_settings.file_format = 'PNG' # Enforcing PNG formatting for the GIF generator
         scene.render.filepath = output_path
         
         if scene.node_tree and scene.node_tree.nodes and len(scene.node_tree.nodes) > 0:
@@ -669,11 +710,54 @@ class RENDER_SEQ_OT(bpy.types.Operator):
                     if not success:
                         bpy.data.workspaces[0].render_current_idx = -1
                         return {'FINISHED'}
-                    bpy.ops.render.render('INVOKE_DEFAULT', animation=True, write_still=True)
+
+                    if self.render_type == 'ANIMATION':
+                        # Standard render uses INVOKE_DEFAULT and background threads, relying on app.handlers
+                        bpy.ops.render.render('INVOKE_DEFAULT', animation=True, write_still=True)
+                        
+                    elif self.render_type == 'OPENGL':
+                        # 1. Manually set rendering status
+                        self.pre(context.scene)
+                        
+                        # 2. Render synchronously (EXEC_DEFAULT is implied when the string is omitted)
+                        bpy.ops.render.opengl(animation=True, write_still=True)
+
+                        # 3. Use bundled FFmpeg to convert the sequence into a GIF
+                        ffmpeg_path = get_ffmpeg_path()
+                        if ffmpeg_path:
+                            out_dir = bpy.path.abspath(render_data.output_path)
+                            input_pattern = os.path.join(out_dir, "%04d.png")
+                            gif_path = os.path.join(out_dir, f"{render_data.track_name}.gif")
+
+                            cmd = [
+                                ffmpeg_path,
+                                '-y', # Overwrite existing
+                                '-framerate', str(self.props.render_fps),
+                                '-start_number', str(render_data.frame_start),
+                                '-i', input_pattern,
+                                # Generate high quality palette and render gif
+                                '-vf', 'split[s0][s1];[s0]palettegen[p];[s1][p]paletteuse',
+                                '-loop', '0',
+                                gif_path
+                            ]
+                            try:
+                                subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                            except Exception as e:
+                                print(f"FFmpeg conversion failed: {e}")
+                        
+                        # 4. Manually call complete to step to the next sequence index
+                        self.complete(context.scene)
+                        
                 else:
                     self.index += 1
                     bpy.data.workspaces[0].render_current_idx = self.index
         return {'PASS_THROUGH'}
+
+#openGL Sequence Render Menu
+def draw_viewport_seq_render_menu(self, context):
+    self.layout.separator()
+    op = self.layout.operator(RENDER_SEQ_OT.bl_idname, text="Viewport Sequence Render", icon='RENDER_ANIMATION')
+    op.render_type = 'OPENGL' #this should set the default render type to OpenGL when accessed from the menu
 
 classes = (
     RENDER_Props,
@@ -702,7 +786,8 @@ props = [
     "render_folded_all",
     "render_fps",
     "render_current_idx",
-    "render_finished_ids"
+    "render_finished_ids",
+    "color"
 ]
         
 def register():
@@ -712,10 +797,15 @@ def register():
     bpy.types.WorkSpace.render_character_name = bpy.props.StringProperty(name="character name", default=CHARACTER_NAME)
     bpy.types.WorkSpace.render_folded_all = bpy.props.BoolProperty(name="", default=True, update=update_folded_all)
     bpy.types.WorkSpace.render_fps = bpy.props.IntProperty(name="fps:", default=12)
+    bpy.types.WorkSpace.color = bpy.props.FloatVectorProperty(name="", subtype='COLOR', default=(0.5, 0.5, 0.5), min=0.0, max=1.0, description="Color tag for render prop")
     bpy.types.WorkSpace.render_current_idx = bpy.props.IntProperty(name="", default=-1)
     bpy.types.WorkSpace.render_finished_ids = bpy.props.StringProperty(name="", default="[]")
+
+    bpy.types.VIEW3D_MT_view.append(draw_viewport_seq_render_menu)
     
 def unregister():
+    bpy.types.VIEW3D_MT_view.remove(draw_viewport_seq_render_menu)
+
     for my_class in classes: bpy.utils.unregister_class(my_class)
     for prop in props:
         if hasattr(bpy.types.WorkSpace, prop): delattr(bpy.types.WorkSpace, prop)

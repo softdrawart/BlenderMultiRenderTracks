@@ -7,18 +7,34 @@ bl_info = {
     "description": "Render sequences of animation with bulk reordering and undo support",
     "category": "Animation",
 }
+
+
+module_names = (
+    "NLA_render_animation_tracks",
+    "NLA_simple_render_animation_tracks",
+)
+
 if "bpy" in locals():
     import importlib
-    if "NLA_render_animation_tracks" in locals():
-        importlib.reload(NLA_render_animation_tracks)
+    importlib.reload(NLA_render_animation_tracks)
+    importlib.reload(NLA_simple_render_animation_tracks)
 else:
     from . import NLA_render_animation_tracks
+    from . import NLA_simple_render_animation_tracks
 
 import bpy
 
+# Store the actual module objects, not strings
+modules = (
+    NLA_render_animation_tracks,
+    NLA_simple_render_animation_tracks,
+)
+
 def register():
-    NLA_render_animation_tracks.register()
+    for mod in modules:
+        mod.register()
 
 def unregister():
-    NLA_render_animation_tracks.unregister()
+    for mod in reversed(modules): # Best practice is to unregister in reverse order
+        mod.unregister()
 
