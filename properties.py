@@ -125,7 +125,8 @@ props = [
     "render_current_idx",
     "render_finished_ids",
     "color",
-    "simple_render_root_path"
+    "simple_render_root_path",
+    "armature_structured_render"
 ]
         
 
@@ -141,6 +142,7 @@ def register():
     bpy.types.WorkSpace.render_finished_ids = bpy.props.StringProperty(name="", default="[]")
     bpy.types.WorkSpace.color = bpy.props.FloatVectorProperty(name="", subtype='COLOR', default=(0.5, 0.5, 0.5), min=0.0, max=1.0, description="Color tag for render prop")
     bpy.types.WorkSpace.simple_render_root_path = bpy.props.StringProperty(name="root path", default="//..\\render\\", maxlen=1024, subtype='DIR_PATH')
+    bpy.types.WorkSpace.armature_structured_render = bpy.props.StringProperty(name="armature structured render", default="", description="Armature for structured render")
 
 def unregister():
     for my_class in classes: bpy.utils.unregister_class(my_class)

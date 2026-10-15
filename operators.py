@@ -518,16 +518,31 @@ class RENDER_OT_StructuredNLARender(bpy.types.Operator):
                 continue # Skip scene if no body part is found
                 
             target_armature = None
-            armatures = [obj for obj in scene.objects if obj.type == 'ARMATURE']
-            for armature in armatures:
-                armature_name = armature.name.lower()
-                
-                if "metarig" in armature_name:
-                    continue
+            armature_name = workspace.armature_structured_render #string
+            armature = bpy.data.objects.get(armature_name) if armature_name else None
+            def check_armature_validity(armature):
+                if armature and armature.type == 'ARMATURE':
+                    if "metarig" in armature.name.lower():
+                        return False
+                    if not armature.animation_data or not armature.animation_data.nla_tracks:
+                        return False
+                    if ("_rig" in armature.name.lower() or "rig_" in armature.name.lower()):
+                        return True
+                else:
+                    return False
+            
+            if check_armature_validity(armature): 
+                target_armature = armature
+            else:
+                armatures = [obj for obj in scene.objects if obj.type == 'ARMATURE']
+                for armature in armatures:
+                    armature_name = armature.name.lower()
                     
-                if "_rig" in armature_name or "rig_" in armature_name:
-                    target_armature = armature
-                    break
+                    if not check_armature_validity(armature):
+                        continue
+                    else:
+                        target_armature = armature
+                        break
             
             if not target_armature:
                 self.report({'WARNING'}, f"No valid armature with 'rig' affix found in scene '{scene.name}'")

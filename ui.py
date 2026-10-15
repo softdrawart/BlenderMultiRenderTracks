@@ -18,6 +18,7 @@ class RENDER_PT_SimplePanel(bpy.types.Panel):
         
         # Path Chooser
         layout.prop(bpy.data.workspaces[0], "simple_render_root_path", text="Root Path")
+        layout.prop(bpy.data.workspaces[0], "armature_structured_render", text="Armature")
         
         # Render Button
         layout.separator()
@@ -41,6 +42,7 @@ class RENDER_PT_Panel(bpy.types.Panel):
         header.prop(workspace, 'render_character_name')
         header.prop(workspace, "color", text="")
         header.operator("render.add_all_tracks", text="Add all tracks")
+        header.operator("render.add_structured_tracks", text="Add structured sequences", icon='FILE_FOLDER')
         
         header = layout.row()
         header.prop(workspace, 'render_fps')
@@ -158,10 +160,6 @@ class RENDER_PT_Panel(bpy.types.Panel):
         footer.operator("render.check_status", text="Check Status", icon='FILE_REFRESH')
         op = footer.operator("render.render_seq_operator", text="Render", icon='RENDER_ANIMATION')
         op.render_type = 'ANIMATION' #this should set the default render type to Animation when accessed from the panel
-        layout.separator()
-        structured_box = layout.box()
-        structured_box.prop(workspace, "simple_render_root_path", text="Root Path")
-        structured_box.operator("render.add_structured_tracks", text="Add Structured Sequences", icon='FILE_FOLDER')
 
 #openGL Sequence Render Menu
 def draw_viewport_seq_render_menu(self, context):
