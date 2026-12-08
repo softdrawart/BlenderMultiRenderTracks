@@ -1,19 +1,42 @@
 import bpy
 import os
+import json
 
 # --- HELPERS ---
 
-def clean_track_name(name):
-    """Removes _down, _up, down_, up_ from track names"""
-    n = name.lower()
-    n = n.replace('_down_', '_').replace('_up_', '_')
-    if n.startswith('down_'): n = n[5:]
-    if n.startswith('up_'): n = n[3:]
-    if n.endswith('_down'): n = n[:-5]
-    if n.endswith('_up'): n = n[:-3]
-    if not n or n in ('up', 'down'):
-        return name 
-    return n
+def get_track_folder_name(name, direction=None):
+    parts = name.split('_') if name else []
+    directions = [part.lower() for part in parts if part.lower() in ('up', 'down')]
+    track_direction = 'up' if 'up' in directions else 'down' if 'down' in directions else direction
+    clean_name = '_'.join(part for part in parts if part.lower() not in ('up', 'down'))
+    if not clean_name:
+        return track_direction or name
+    return f"{clean_name}_{track_direction}" if track_direction else clean_name
+
+def get_track_frame_range(track):
+    if not track.strips:
+        return None
+    return (
+        int(min(strip.frame_start_ui for strip in track.strips)),
+        int(max(strip.frame_end_ui for strip in track.strips)) - 1
+    )
+
+def render_job_key(prop):
+    return json.dumps(
+        (
+            prop.scene_name,
+            prop.view_name,
+            prop.rig_name,
+            prop.track_name,
+            prop.cam_name,
+            bpy.path.abspath(prop.output_path),
+            prop.frame_start,
+            prop.frame_end,
+            prop.collection_visibility,
+        ),
+        ensure_ascii=False,
+        separators=(',', ':')
+    )
 
 def get_ffmpeg_path():
     """Finds the ffmpeg executable bundled within the Blender installation."""
@@ -41,7 +64,9 @@ def get_collection_path(layer_collection, path=""):
         paths.update(get_collection_path(child, path))
     return paths
 
-def set_collection_visibility(visibility_dict):
+def set_collection_visibility(visibility_dict, view_layer=None):
+    view_layer = view_layer or bpy.context.view_layer
+
     def restore_visibility(layer_collection, path=""):
         path = f"{path}/{layer_collection.collection.name}" if path else layer_collection.collection.name
         if path in visibility_dict:
@@ -49,31 +74,39 @@ def set_collection_visibility(visibility_dict):
         for child in layer_collection.children:
             restore_visibility(child, path)
 
-    restore_visibility(bpy.context.view_layer.layer_collection)
+    restore_visibility(view_layer.layer_collection)
 
-def get_rendered_status(render_list):
+def get_rendered_status(render_list, output_extension=None):
     finished = []
-    valid_exts = {'.png', '.jpg', '.jpeg', '.exr', '.bmp', '.tif', '.tiff', '.tga'}
     
-    for i, prop in enumerate(render_list):
+    for prop in render_list:
         expected = prop.frame_end - prop.frame_start + 1
         if expected <= 0: continue
             
         abs_path = bpy.path.abspath(prop.output_path)
-        if not os.path.exists(abs_path): continue
-            
-        count = 0
-        try:
-            for f in os.listdir(abs_path):
-                if os.path.isfile(os.path.join(abs_path, f)):
-                    ext = os.path.splitext(f)[1].lower()
-                    if ext in valid_exts:
-                        count += 1
-        except Exception:
-            pass
-            
-        if count >= expected:
-            finished.append(i)
+        if not os.path.isdir(abs_path):
+            continue
+
+        scene = bpy.data.scenes.get(prop.scene_name)
+        extension = output_extension or (scene.render.file_extension if scene else "")
+        if extension and not extension.startswith('.'):
+            extension = f".{extension}"
+        extensions = (extension,) if extension else (
+            '.png', '.jpg', '.jpeg', '.exr', '.bmp', '.tif', '.tiff', '.tga'
+        )
+
+        frames_exist = True
+        for frame in range(prop.frame_start, prop.frame_end + 1):
+            frame_name = f"{frame:04d}"
+            if not any(
+                os.path.isfile(path) and os.path.getsize(path) > 0
+                for path in (os.path.join(abs_path, frame_name + ext) for ext in extensions)
+            ):
+                frames_exist = False
+                break
+
+        if frames_exist:
+            finished.append(render_job_key(prop))
             
     return finished
 
@@ -85,13 +118,8 @@ def form_render_text(self, property):
         case 'view_layer': output += f"{property.view_name}\\"
         case _: output += f"{property.character_name}"
             
-    if property.track_name and property.track_name != "NONE":
-        track_separated = property.track_name.split('_')
-        cleaned_name = '_'.join([part for part in track_separated if part not in ['up', 'down']])
-        output += f"|{cleaned_name}"
-        
-    name_parts = property.output_path.split('\\') if property.output_path else []
-    if 'up' in name_parts: output += "|up"
-    elif 'down' in name_parts: output += "|down"
+    if property.track_name:
+        folder_name = os.path.basename(os.path.normpath(bpy.path.abspath(property.output_path)))
+        output += f"|{folder_name or get_track_folder_name(property.track_name)}"
         
     return output

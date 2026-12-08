@@ -1,14 +1,10 @@
 import bpy
+from .utils import get_track_folder_name, get_track_frame_range
 
 CHARACTER_NAME = "character"
 
 # --- GLOBAL CACHE FOR ENUMS (PREVENTS MEMORY CORRUPTION/UTF-8 ERRORS) ---
 enum_cache = {}
-
-def get_rig_items(self, context):
-    enum_cache['rigs'] = [(o.name, o.name, '') for o in bpy.data.objects if o.type == 'ARMATURE']
-    if not enum_cache['rigs']: enum_cache['rigs'] = [("NONE", "None", "")]
-    return enum_cache['rigs']
 
 def get_scene_items(self, context):
     enum_cache['scenes'] = [(sc.name, sc.name, '') for sc in bpy.data.scenes]
@@ -27,30 +23,20 @@ def get_cam_items(self, context):
     enum_cache['cams'] = [("NONE", "None", "")] + [(o.name, o.name, '') for o in bpy.data.objects if o.type == 'CAMERA']
     return enum_cache['cams']
 
-def get_track_items(self, context):
-    arm = bpy.data.objects.get(self.rig_name)
-    if arm and arm.animation_data and arm.animation_data.nla_tracks:
-        enum_cache[f'tracks_{self.rig_name}'] = [(t.name, t.name, '') for t in arm.animation_data.nla_tracks]
-        return enum_cache[f'tracks_{self.rig_name}']
-    enum_cache['tracks_none'] = [("NONE", "None", "")]
-    return enum_cache['tracks_none']
-
 # --- PROPERTY UPDATES ---
 
 def update_time(self, context):
     update_output_folder(self, context) 
-    if self.track_name == "NONE": return
+    if not self.track_name: return
     arm_data = bpy.data.objects.get(self.rig_name)
     track_index = arm_data.animation_data.nla_tracks.find(self.track_name) if arm_data and arm_data.animation_data and arm_data.animation_data.nla_tracks else None
     if track_index is not None and track_index != -1:
-        self.frame_start = int(bpy.data.objects[self.rig_name].animation_data.nla_tracks[self.track_name].strips[0].frame_start_ui)
-        self.frame_end = int(bpy.data.objects[self.rig_name].animation_data.nla_tracks[self.track_name].strips[0].frame_end_ui) - 1 
+        frame_range = get_track_frame_range(arm_data.animation_data.nla_tracks[track_index])
+        if frame_range:
+            self.frame_start, self.frame_end = frame_range
 
 def update_output_folder(self, context):
     output = "//..\\render\\"
-    
-    def split_parts(name):
-        return name.split('_') if name else []
     
     match self.character_name:
         case '': pass
@@ -58,33 +44,26 @@ def update_output_folder(self, context):
         case 'view_layer': output += f"{self.view_name}\\"
         case _: output += f"{self.character_name}\\"
             
-    track_parts = []
-    if self.track_name and self.track_name != "NONE":
-        track_parts = split_parts(self.track_name)
-        cleaned_name = '_'.join([part for part in track_parts if part.lower() not in ['up', 'down']])
-        output += f"{cleaned_name}\\"
-        
-    combined_names = "".join([
-        self.cam_name if self.cam_name and self.cam_name != "NONE" else "",
-        self.scene_name if self.scene_name and self.scene_name != "NONE" else "",
-        self.view_name if self.view_name and self.view_name != "NONE" else "",
-        self.track_name if self.track_name and self.track_name != "NONE" else ""
-    ]).lower()
-    
-    if "up" in combined_names: output += "up\\"
-    elif "down" in combined_names: output += "down\\"
+    if self.track_name:
+        output += f"{get_track_folder_name(self.track_name)}\\"
         
     self.output_path = output
 
 def update_enable_all(self, context):
-    props = bpy.data.workspaces[0].render_panel_props
+    workspace = context.workspace if context else None
+    if not workspace:
+        return
+    props = workspace.render_panel_props
     if props and len(props) > 0:
         for prop in props:
             if prop.enabled != self.render_enable_all:
                 prop.enabled = self.render_enable_all
 
 def update_folded_all(self, context):
-    props = bpy.data.workspaces[0].render_panel_props
+    workspace = context.workspace if context else None
+    if not workspace:
+        return
+    props = workspace.render_panel_props
     if props and len(props) > 0:
         for prop in props:
             if prop.enabled:
@@ -96,16 +75,36 @@ def update_folded_all(self, context):
 
 # --- DATA STRUCTURE ---
 
+class RENDER_AddonPreferences(bpy.types.AddonPreferences):
+    bl_idname = __package__
+
+    export_as_gif: bpy.props.BoolProperty(
+        name="Export viewport renders as GIF",
+        description="Automatically convert viewport sequence renders to GIF",
+        default=True
+    )
+    ffmpeg_path: bpy.props.StringProperty(
+        name="FFmpeg executable",
+        description="Path to ffmpeg.exe (leave blank to search the Blender installation)",
+        subtype='FILE_PATH'
+    )
+
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(self, "export_as_gif")
+        layout.prop(self, "ffmpeg_path")
+
+
 class RENDER_Props(bpy.types.PropertyGroup):
     folded: bpy.props.BoolProperty(name="", default=True)
     enabled: bpy.props.BoolProperty(name="", description="Enable Render Layer", default=True)
     color: bpy.props.FloatVectorProperty(name="", subtype='COLOR', default=(0.5, 0.5, 0.5), min=0.0, max=1.0, description="Color tag for render prop")
-    rig_name: bpy.props.EnumProperty(items=get_rig_items, description="Armatures", update=update_output_folder)
+    rig_name: bpy.props.StringProperty(description="Armature", update=update_output_folder)
     character_name: bpy.props.StringProperty(description="Name of the Character", default=CHARACTER_NAME, update=update_output_folder)
     scene_name: bpy.props.EnumProperty(items=get_scene_items, description="Scenes", update=update_output_folder)
     view_name: bpy.props.EnumProperty(items=get_view_items, description="View Layers", update=update_output_folder)
     cam_name: bpy.props.EnumProperty(items=get_cam_items, description="Cameras", update=update_output_folder)
-    track_name: bpy.props.EnumProperty(items=get_track_items, description="Actions", update=update_time)
+    track_name: bpy.props.StringProperty(description="NLA track", update=update_time)
     frame_start: bpy.props.IntProperty(default=0, description="start:")
     frame_end: bpy.props.IntProperty(default=0, description="end:")
     output_path: bpy.props.StringProperty(description="Path to Directory", default="//..\\render\\", maxlen=1024, subtype='DIR_PATH')
@@ -113,6 +112,7 @@ class RENDER_Props(bpy.types.PropertyGroup):
 
 
 classes = (
+    RENDER_AddonPreferences,
     RENDER_Props,
 )
 
@@ -121,9 +121,9 @@ props = [
     "render_enable_all",
     "render_character_name",
     "render_folded_all",
-    "render_fps",
     "render_current_idx",
     "render_finished_ids",
+    "render_skip_finished",
     "color",
     "simple_render_root_path",
     "armature_structured_render"
@@ -137,9 +137,9 @@ def register():
     bpy.types.WorkSpace.render_enable_all = bpy.props.BoolProperty(name="", default=False, update=update_enable_all)
     bpy.types.WorkSpace.render_character_name = bpy.props.StringProperty(name="character name", default=CHARACTER_NAME)
     bpy.types.WorkSpace.render_folded_all = bpy.props.BoolProperty(name="", default=True, update=update_folded_all)
-    bpy.types.WorkSpace.render_fps = bpy.props.IntProperty(name="fps:", default=12)
     bpy.types.WorkSpace.render_current_idx = bpy.props.IntProperty(name="", default=-1)
     bpy.types.WorkSpace.render_finished_ids = bpy.props.StringProperty(name="", default="[]")
+    bpy.types.WorkSpace.render_skip_finished = bpy.props.BoolProperty(name="Skip completed", default=False)
     bpy.types.WorkSpace.color = bpy.props.FloatVectorProperty(name="", subtype='COLOR', default=(0.5, 0.5, 0.5), min=0.0, max=1.0, description="Color tag for render prop")
     bpy.types.WorkSpace.simple_render_root_path = bpy.props.StringProperty(name="root path", default="//..\\render\\", maxlen=1024, subtype='DIR_PATH')
     bpy.types.WorkSpace.armature_structured_render = bpy.props.StringProperty(name="armature structured render", default="", description="Armature for structured render")

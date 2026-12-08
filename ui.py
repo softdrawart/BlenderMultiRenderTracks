@@ -17,8 +17,8 @@ class RENDER_PT_SimplePanel(bpy.types.Panel):
         scene = context.scene
         
         # Path Chooser
-        layout.prop(bpy.data.workspaces[0], "simple_render_root_path", text="Root Path")
-        layout.prop(bpy.data.workspaces[0], "armature_structured_render", text="Armature")
+        layout.prop(context.workspace, "simple_render_root_path", text="Root Path")
+        layout.prop(context.workspace, "armature_structured_render", text="Armature")
         
         # Render Button
         layout.separator()
@@ -34,10 +34,12 @@ class RENDER_PT_Panel(bpy.types.Panel):
 
     def draw(self, context):
         layout = self.layout
-        workspace = bpy.data.workspaces[0]
+        workspace = context.workspace
         properties = workspace.render_panel_props
+        is_rendering = workspace.render_current_idx >= 0
         
         header = layout.row()
+        header.enabled = not is_rendering
         
         header.prop(workspace, 'render_character_name')
         header.prop(workspace, "color", text="")
@@ -45,10 +47,10 @@ class RENDER_PT_Panel(bpy.types.Panel):
         header.operator("render.add_structured_tracks", text="Add structured sequences", icon='FILE_FOLDER')
         
         header = layout.row()
-        header.prop(workspace, 'render_fps')
         
         if len(properties) > 0:
             header = layout.row()
+            header.enabled = not is_rendering
             header.prop(workspace, 'render_enable_all')
             
             bulk_move_col = header.row(align=True)
@@ -67,10 +69,12 @@ class RENDER_PT_Panel(bpy.types.Panel):
         finished_list = []
         if workspace.render_finished_ids:
             try: finished_list = json.loads(workspace.render_finished_ids)
-            except: pass
+            except (TypeError, ValueError):
+                finished_list = []
 
         for i, prop in enumerate(properties):
             render_box = layout.box()
+            render_box.enabled = not is_rendering
             header = render_box.row()
             header.prop(prop, "enabled")
 
@@ -96,7 +100,7 @@ class RENDER_PT_Panel(bpy.types.Panel):
             status_suffix = ""
             
             if workspace.render_current_idx == i: status_suffix = " (rendering)"
-            elif i in finished_list: status_suffix = " (rendered)"
+            elif render_job_key(prop) in finished_list: status_suffix = " (rendered)"
                 
             header.label(text=f'Render {i + 1}{status_suffix}|{render_text}')
             header.prop(prop, "folded", icon='DISCLOSURE_TRI_DOWN' if prop.folded else 'DISCLOSURE_TRI_RIGHT')
@@ -127,7 +131,16 @@ class RENDER_PT_Panel(bpy.types.Panel):
 
                 for p_name in ["scene_name", "view_name", "rig_name", "track_name", "cam_name"]:
                     r = col.row(align=True)
-                    r.prop(prop, p_name)
+                    if p_name == "rig_name":
+                        r.prop_search(prop, p_name, bpy.data, "objects", text="Armature")
+                    elif p_name == "track_name":
+                        armature = bpy.data.objects.get(prop.rig_name)
+                        if armature and armature.animation_data:
+                            r.prop_search(prop, p_name, armature.animation_data, "nla_tracks", text="Track")
+                        else:
+                            r.prop(prop, p_name, text="Track")
+                    else:
+                        r.prop(prop, p_name)
                     op = r.operator("render.copy_property", text="", icon='COPYDOWN')
                     op.source_index = i
                     op.property_name = p_name
@@ -156,10 +169,18 @@ class RENDER_PT_Panel(bpy.types.Panel):
                 row.operator("render.duplicate_render", text="duplicate").index=i 
                 
         footer = layout.row()
-        footer.operator('render.add_render', text="Add")
+        add_button = footer.row()
+        add_button.enabled = not is_rendering
+        add_button.operator('render.add_render', text="Add")
         footer.operator("render.check_status", text="Check Status", icon='FILE_REFRESH')
-        op = footer.operator("render.render_seq_operator", text="Render", icon='RENDER_ANIMATION')
+        skip_completed = footer.row()
+        skip_completed.enabled = not is_rendering
+        skip_completed.prop(workspace, "render_skip_finished", text="Skip completed")
+        render_button = footer.row()
+        render_button.enabled = not is_rendering
+        op = render_button.operator("render.render_seq_operator", text="Render", icon='RENDER_ANIMATION')
         op.render_type = 'ANIMATION' #this should set the default render type to Animation when accessed from the panel
+        op.skip_completed = workspace.render_skip_finished
 
 #openGL Sequence Render Menu
 def draw_viewport_seq_render_menu(self, context):
